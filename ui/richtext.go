@@ -189,7 +189,9 @@ type textNode struct {
 	// hover is the run the pointer is on, press the one it pressed, fl
 	// the link with the keyboard's focus, -1 for none.
 	hover, press, fl int
-	linkPress        PointerEvent
+	// linkPress is the press on the link press is, which a drag from it
+	// selects from.
+	linkPress PointerEvent
 	// tips says runs have tooltips (richtext_tips.go).
 	tips bool
 	// posed are the runs with a pose as the text paints, which then
@@ -495,7 +497,7 @@ func (tn *textNode) pointerOver(x, y float32) style.CursorShape {
 	if k >= 0 && tn.isLink(k) {
 		return style.CursorPointer
 	}
-	if tn.selectable || !tn.unselectable && tn.e.selScopeAround(tn.id) != nil {
+	if tn.selects() {
 		return style.CursorText
 	}
 	return 0
@@ -509,7 +511,9 @@ func (tn *textNode) hovered(in bool) {
 }
 
 // pointer follows a press: on a link, a release on it opens it; elsewhere
-// it selects, as in a text input.
+// it selects, as in a text input. A drag from a link in a text that
+// selects selects once it went a few DIPs, as in NSTextView, and the
+// link no longer opens.
 func (tn *textNode) pointer(ev PointerEvent) {
 	e := tn.e
 	switch ev.Kind {
@@ -528,12 +532,10 @@ func (tn *textNode) pointer(ev PointerEvent) {
 		}
 		tn.startSelection(ev)
 	case PointerMove:
-		if tn.press >= 0 && tn.linkPress.Button == 0 {
-			start := tn.linkPress
-			dx, dy := ev.Window.X-start.Window.X, ev.Window.Y-start.Window.Y
-			if dx*dx+dy*dy >= 16 {
+		if p := tn.linkPress; tn.press >= 0 && p.Button == 0 && tn.selects() {
+			if dx, dy := ev.Window.X-p.Window.X, ev.Window.Y-p.Window.Y; dx*dx+dy*dy >= dragSlop*dragSlop {
 				tn.press = -1
-				tn.startSelection(start)
+				tn.startSelection(p)
 			}
 		}
 		if tn.scoped != nil {
@@ -565,11 +567,19 @@ func (tn *textNode) pointer(ev PointerEvent) {
 	}
 }
 
+// selects reports whether a press on the text selects, in it or in the
+// Selectable container around it.
+func (tn *textNode) selects() bool {
+	return tn.selectable || !tn.unselectable && tn.e.selScopeAround(tn.id) != nil
+}
+
+// startSelection begins the selection the press ev makes, beside the
+// links or dragging from one.
 func (tn *textNode) startSelection(ev PointerEvent) {
 	e := tn.e
 	if !tn.selectable && !tn.unselectable {
-		// A press in a Selectable
-		// container selects in the container.
+		// A press in a text that selects nothing selects in the
+		// Selectable container around it.
 		if sc := e.selScopeAround(tn.id); sc != nil {
 			tn.scoped = sc
 			sc.pointer(ev)
