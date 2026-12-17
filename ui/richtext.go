@@ -70,7 +70,12 @@ var linkSpan = &lazyStyle{make: func() style.Attr {
 // Its Margin's left and right keep room outside that, between the run
 // and the words beside it, as code in a sentence: none at the start or
 // end of a line, as the spacing CJK typesetting puts between scripts.
-// Its BaselineShift raises it, as a superscript.
+// Its BaselineShift raises it, as a superscript. Its Pose shows its
+// words where it puts them, about their box, turning them in 3D
+// (RotateX, RotateY, Z, Perspective) as it turns an element, and
+// BackfaceHidden hides them while their back is turned; its Opacity
+// fades them and its Blur (Element.Blur) blurs them, all without moving
+// the words around them.
 //
 // A run with OnClick, as a Link, is a link: Tab and Shift+Tab stop at it,
 // the focus ring goes around its words on each line they take, and Enter
@@ -200,6 +205,8 @@ type textNode struct {
 	posed  []posedRun
 	parted bool
 	part   nodeID
+	// blurs says a run has a Blur (richtext_blur.go), as last composed.
+	blurs bool
 
 	// selectable lets the pointer select the text; caret and anchor are
 	// the ends of the selection, unit, from and to what a press selected,
@@ -232,7 +239,7 @@ func (e *engine) textNode(id nodeID) *textNode {
 	}
 	tn := &textNode{e: e, id: id, hover: -1, press: -1, fl: -1}
 	x.widget = tn
-	x.onPointer, x.selects = tn.pointer, true
+	x.onPointer, x.fingerPans = tn.pointer, true
 	x.onHover = tn.hovered
 	return tn
 }
@@ -266,7 +273,8 @@ func (tn *textNode) setSpans(s []Span) {
 // apply makes s the runs of the text, runs the element of each, looks
 // their styles (nil for those of the spans' attributes), and reports
 // whether its text or its fonts changed, which drops its shape, its
-// selection and the run the pointer is on. It marks nothing.
+// selection and the run the pointer is on; the link with the focus keeps
+// it while it is still there. It marks nothing.
 func (tn *textNode) apply(s []Span, runs []nodeID, looks []cstyle) bool {
 	e := tn.e
 	if looks == nil {
@@ -276,7 +284,11 @@ func (tn *textNode) apply(s []Span, runs []nodeID, looks []cstyle) bool {
 			e.styles.decodeConst(&looks[i], s[i].Style)
 		}
 	}
+	was := tn.runs
 	tn.spans, tn.runs, tn.looks = s, runs, looks
+	if tn.fl = tn.sameSpan(was, tn.fl); !tn.isLink(tn.fl) {
+		tn.fl = -1
+	}
 	shadows, strokes := tn.runLooks()
 	var b strings.Builder
 	var rs []text.Span
@@ -319,7 +331,7 @@ func (tn *textNode) apply(s []Span, runs []nodeID, looks []cstyle) bool {
 		return false
 	}
 	tn.enc = enc
-	tn.hover, tn.press, tn.fl = -1, -1, -1
+	tn.hover, tn.press = -1, -1
 	tn.b = nil
 	if str != e.texts[tn.id] {
 		// The same words in other fonts keep their selection.
@@ -328,6 +340,28 @@ func (tn *textNode) apply(s []Span, runs []nodeID, looks []cstyle) bool {
 	e.texts[tn.id] = str
 	e.tcache[tn.id].ok = false
 	return true
+}
+
+// sameSpan returns where span k of the runs was went among the text's
+// runs now: the same span of the same run element, -1 for none.
+func (tn *textNode) sameSpan(was []nodeID, k int) int {
+	if k < 0 || k >= len(was) || was[k] == 0 {
+		return -1
+	}
+	nth := 0 // of a Spans' spans, which follow each other
+	for i := k - 1; i >= 0 && was[i] == was[k]; i-- {
+		nth++
+	}
+	for i, r := range tn.runs {
+		if r != was[k] {
+			continue
+		}
+		if nth == 0 {
+			return i
+		}
+		nth--
+	}
+	return -1
 }
 
 // runLooks sets where the runs end, and reports whether runs cast
@@ -802,6 +836,9 @@ func (tn *textNode) paintAll(p *Painter, l *text.Layout, x, y float32, ts *textS
 	if len(tn.spans) > 0 {
 		tn.paintBackgrounds(p, l, x, y)
 	}
+	if tn.e.marks != nil {
+		tn.e.marks.paint(p, tn.id, l, x, y, tn.selParts)
+	}
 	tn.paintSelection(p, l, x, y, ts)
 	if len(tn.spans) == 0 {
 		t := *ts
@@ -862,6 +899,9 @@ func (tn *textNode) colors(ts *textStyle) []style.Color {
 // glyphs laid out in l from (x, y), in a text of ts.
 func (tn *textNode) paintLines(p *Painter, l *text.Layout, x, y float32, ts *textStyle, colors []style.Color) {
 	start := 0
+	// Runs before the first fancy one draw at once; from it on, every run
+	// waits for the one sweep of the glyphs that places the fancy ones.
+	var decos []spanDeco
 	for k := range tn.spans {
 		if tn.skips(k) {
 			start = tn.ends[k]
@@ -876,12 +916,19 @@ func (tn *textNode) paintLines(p *Painter, l *text.Layout, x, y float32, ts *tex
 		if st.has(sa.UStrikethrough) {
 			strike = st.Strikethrough
 		}
-		if d := st.lines(ts.lines); d.fancy() {
-			p.decoLines(l, x, y, tn, k, d, colors[k], under, strike)
+		d := st.lines(ts.lines)
+		if decos == nil && d.fancy() {
+			decos = make([]spanDeco, len(tn.spans))
+		}
+		if decos != nil {
+			decos[k] = spanDeco{d: d, c: colors[k], under: under, strike: strike, start: start, fancy: d.fancy(), on: true}
 		} else {
 			p.decorate(l, x, y, start, tn.ends[k], colors[k], under, strike)
 		}
 		start = tn.ends[k]
+	}
+	if decos != nil {
+		p.decoLines(l, x, y, tn, decos)
 	}
 }
 

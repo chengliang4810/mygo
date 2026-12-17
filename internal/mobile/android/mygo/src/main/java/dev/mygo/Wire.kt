@@ -146,6 +146,11 @@ class ThemeReply(
     @JvmField var reduceTransparency: Boolean = false,
     @JvmField var increaseContrast: Boolean = false,
     @JvmField var textScale: Double = 0.0,
+    @JvmField var touchSlop: Double = 0.0,
+    @JvmField var pagingTouchSlop: Double = 0.0,
+    @JvmField var longPressTimeout: Long = 0L,
+    @JvmField var minimumFling: Double = 0.0,
+    @JvmField var maximumFling: Double = 0.0,
 ) {
     fun encode(w: WireWriter) {
         w.bool(dark)
@@ -154,6 +159,11 @@ class ThemeReply(
         w.bool(reduceTransparency)
         w.bool(increaseContrast)
         w.float(textScale)
+        w.float(touchSlop)
+        w.float(pagingTouchSlop)
+        w.int(longPressTimeout)
+        w.float(minimumFling)
+        w.float(maximumFling)
     }
 }
 
@@ -404,12 +414,14 @@ class SetStackCall(
     @JvmField var titles: List<String> = emptyList(),
     @JvmField var keys: List<String> = emptyList(),
     @JvmField var hideTabs: BooleanArray = BooleanArray(0),
+    @JvmField var preventPop: BooleanArray = BooleanArray(0),
 ) {
     constructor(r: WireReader) : this() {
         id = r.int()
         titles = r.strings()
         keys = r.strings()
         hideTabs = r.bools()
+        preventPop = r.bools()
     }
 }
 
@@ -1418,7 +1430,7 @@ interface HostCalls {
     fun appInfo(): AppInfoReply
     /** the name of the system's time zone; any thread */
     fun timeZone(): TimeZoneReply
-    /** the appearance and the accessibility preferences */
+    /** the appearance, the accessibility preferences, and the thresholds of touch gestures where the system has its own (Android's ViewConfiguration), in DIPs, DIPs a second and milliseconds, 0 for MyGo's */
     fun theme(): ThemeReply
     /** the appearance the app asks for: "light", "dark" or "system" */
     fun setAppearance(c: SetAppearanceCall)
@@ -1449,7 +1461,7 @@ interface HostCalls {
     /** shows Child over Parent in Parent's stack, under a bar with its Title and a back button */
     fun pushWindow(c: PushWindowCall)
     fun popWindow(c: PopWindowCall)
-    /** a router's pages as the window's stack of screens, its first page and those deeper (Titles, told apart by Keys): the screens of the keys the stack shows stay, the others are pushed, popped or replaced; none take the stack away. HideTabs tells, per screen, that the bar of tabs hides while it shows. Answered once the screen going out of sight holds what the surface shows, as the surface is about to show the page coming */
+    /** a router's pages as the window's stack of screens, its first page and those deeper (Titles, told apart by Keys): the screens of the keys the stack shows stay, the others are pushed, popped or replaced; none take the stack away. HideTabs tells, per screen, that the bar of tabs hides while it shows. PreventPop makes the back button report StackPopAttempt and disables swipe-back on iOS. Answered once the screen going out of sight holds what the surface shows, as the surface is about to show the page coming */
     fun setStack(c: SetStackCall): SetStackReply
     /** the surface shows the page of the stack's last screen, after SetStack or StackPopped */
     fun stackShown(c: StackShownCall)
@@ -1735,8 +1747,8 @@ object Event {
         w.uvarint(9)
         return w.toByteArray()
     }
-    /** the window's size in DIPs, the scale, and the insets of what covers it: the system's bars, the cutout, the keyboard */
-    @JvmStatic fun resized(id: Long, width: Double, height: Double, scale: Double, safeTop: Double, safeLeft: Double, safeBottom: Double, safeRight: Double, keyboard: Double): ByteArray {
+    /** the window's size in DIPs, the scale, and the insets of what covers it: the system's bars, the cutout, the keyboard; the regions the system reserves, as x, y, width and height in DIPs each: where the screen divides in two (a foldable's fold) and what it occludes (a camera); and the edge the system stands its bars on in a column, "left" or "right", or "" */
+    @JvmStatic fun resized(id: Long, width: Double, height: Double, scale: Double, safeTop: Double, safeLeft: Double, safeBottom: Double, safeRight: Double, keyboard: Double, divisions: DoubleArray, occlusions: DoubleArray, verticalBar: String): ByteArray {
         val w = WireWriter()
         w.uvarint(10)
         w.int(id)
@@ -1748,6 +1760,9 @@ object Event {
         w.float(safeBottom)
         w.float(safeRight)
         w.float(keyboard)
+        w.floats(divisions)
+        w.floats(occlusions)
+        w.string(verticalBar)
         return w.toByteArray()
     }
     /** the system's gesture of going back, as it goes: Phase is "started", "progress" or "cancelled" */
@@ -2010,11 +2025,12 @@ object Event {
         w.string(notificationID)
         return w.toByteArray()
     }
-    /** the display refreshes: draw a frame if one was asked for */
-    @JvmStatic fun frame(id: Long): ByteArray {
+    /** the display refreshes: draw a frame if one was asked for; Time is the target presentation timestamp in seconds of the host's monotonic clock, or 0 */
+    @JvmStatic fun frame(id: Long, time: Double): ByteArray {
         val w = WireWriter()
         w.uvarint(44)
         w.int(id)
+        w.float(time)
         return w.toByteArray()
     }
     /** the native surface to draw on (a CAMetalLayer, an ANativeWindow), 0 when gone */
@@ -2036,8 +2052,8 @@ object Event {
         w.int(id)
         return w.toByteArray()
     }
-    /** a finger, a pen or a mouse: Phase is "down", "move", "up" or "cancel", Kind "touch", "pen" or "mouse" */
-    @JvmStatic fun touch(id: Long, pointer: Long, phase: String, kind: String, x: Double, y: Double, pressure: Double, buttons: Long, time: Double): ByteArray {
+    /** a finger, a pen or a mouse: Phase is "down", "move", "up" or "cancel", Kind "touch", "pen" or "mouse"; Time is seconds of the host's monotonic clock, and pen angles are degrees */
+    @JvmStatic fun touch(id: Long, pointer: Long, phase: String, kind: String, x: Double, y: Double, pressure: Double, buttons: Long, time: Double, tiltX: Long, tiltY: Long, twist: Long): ByteArray {
         val w = WireWriter()
         w.uvarint(47)
         w.int(id)
@@ -2049,6 +2065,9 @@ object Event {
         w.float(pressure)
         w.int(buttons)
         w.float(time)
+        w.int(tiltX)
+        w.int(tiltY)
+        w.int(twist)
         return w.toByteArray()
     }
     /** a mouse's or a trackpad's scrolling, in DIPs */
@@ -2228,6 +2247,22 @@ object Event {
         val w = WireWriter()
         w.uvarint(67)
         w.int(player)
+        return w.toByteArray()
+    }
+    /** text or a link shared with the app on Android */
+    @JvmStatic fun openShare(text: String, url: String): ByteArray {
+        val w = WireWriter()
+        w.uvarint(68)
+        w.string(text)
+        w.string(url)
+        return w.toByteArray()
+    }
+    /** the user tapped the back button of the screen with Key and PreventPop on iOS */
+    @JvmStatic fun stackPopAttempt(id: Long, key: String): ByteArray {
+        val w = WireWriter()
+        w.uvarint(69)
+        w.int(id)
+        w.string(key)
         return w.toByteArray()
     }
 }

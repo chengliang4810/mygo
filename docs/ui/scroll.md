@@ -114,7 +114,9 @@ ui.Button("Back to top").OnClick(func() { feed.ScrollTo(0, 0, ui.Smooth) })
 ```
 
 On a [List](list.md) or a [GridView](grid-view.md), `y` is as far down as
-the heights of its rows known put it, and it glides there too.
+the heights of its rows known put it, and it glides there too. On a
+[TextArea](text-input.md#scrolling-the-text), it scrolls the text without
+moving the caret.
 
 ## Keeping the place
 
@@ -187,6 +189,12 @@ up with the container's content box, inside its padding.
   settle or let go.
 - `s.SnapProximity` rests at a place only where the scrolling stops
   within a third of the view of it.
+- `s.SnapPaged` rests at a place as `s.SnapMandatory` does, and a
+  finger goes one place at a time, as a pager's (UIScrollView's
+  `isPagingEnabled`, Android's `PagerSnapHelper`): a flick, however
+  fast, goes on to the next place its way, and a finger let go of still
+  settles at the nearest. Use it for a carousel of photos or stories,
+  one a swipe. Wheels and touchpads scroll it as `s.SnapMandatory`.
 
 ```go
 ui.Row().ScrollSnap(s.SnapMandatory).Style(s.Overflow(s.ScrollX), s.Gap(12), s.Padding(16)).Children(func() {
@@ -247,7 +255,50 @@ ui.Box().Style(s.Grow(1)).OnScroll(func(ev ui.ScrollEvent) bool {
 ```
 
 `ui.ScrollEvent` carries `X`, `Y` (element-relative pointer coordinates),
-`DX`, `DY`, `Precise`, `Momentum`, and `Mods`.
+`DX`, `DY`, `Precise`, `Momentum`, `Phase`, and `Mods`.
+
+### Following the fingers
+
+`Phase` tells where a scroll is in the gesture of the fingers on a
+touchpad, for a view that follows them and settles as they lift, as a
+reader turning its pages or a carousel springing back:
+
+- `ui.ScrollBegan`: the gesture's first scroll, which may move nothing.
+  On macOS it comes as the fingers touch the touchpad, before they move:
+  stop what the view animates there.
+- `ui.ScrollMoved`: the fingers moving.
+- `ui.ScrollEnded`: the fingers lifting. It moves nothing, and `Momentum`
+  scrolls may follow.
+- `ui.ScrollCanceled`: a gesture that did not complete, as fingers that
+  rested on the touchpad and lifted without scrolling (macOS).
+- `ui.ScrollNoPhase`: a wheel's scroll, the momentum after a gesture, and
+  every scroll where the platform does not tell.
+
+macOS tells the phases, Windows of a precision touchpad, and Linux on
+Wayland. Elsewhere (X11, browsers, phones' wheels) scrolls have no
+phase, and a view tells the lift by the scrolls stopping.
+
+```go
+var drag float32
+ui.Box().OnScroll(func(ev ui.ScrollEvent) bool {
+	switch ev.Phase {
+	case ui.ScrollBegan, ui.ScrollMoved:
+		drag += ev.DX
+		follow(drag)
+	case ui.ScrollEnded:
+		settle(drag) // the next page, or back
+		drag = 0
+	case ui.ScrollCanceled:
+		settle(0)
+		drag = 0
+	default:
+		return false // a wheel, or momentum: the scroll containers'
+	}
+	return true
+})
+```
+
+`Tester.SendScroll` plays such a gesture in tests.
 
 For custom virtualized widgets placed inside a `ScrollView` (such as a
 full-height editor), `Element.Placer` paired with `Element.Shown()`
@@ -256,8 +307,11 @@ re-places only the visible slice whenever an ancestor scroll view moves.
 ## Scroll bars
 
 A scroll container whose content overflows shows its bars while the
-pointer is over it or drags a thumb: a 6 DIP rounded thumb in a 12 DIP
-bar, 2 DIPs clear of its ends, in `Theme.Scrollbar`
+pointer is over it, while it drags a thumb, or briefly while it scrolls
+(fading out once idle, or hiding at once under `ReduceMotion`), and keeps
+them showing at rest whenever the desktop prefers always-visible scroll
+bars (`Preferences.AlwaysShowScrollbars`): a 6 DIP rounded thumb in a
+12 DIP bar, 2 DIPs clear of its ends, in `Theme.Scrollbar`
 (`s.Palette.Scrollbar`), which widens toward the view while dragged.
 Dragging the thumb scrolls the content, and a press on the track pages
 toward the press; over a bar the cursor is the arrow, and the bars take
@@ -266,7 +320,9 @@ scrolling and fade out when idle.
 
 `ui.ScrollbarStyle` styles them: the widths of the bar (`TrackWidth`) and
 its thumb (`ThumbWidth`), `Radius` or `Square` corners, `Flush` ends, the
-shortest thumb (`MinLength`), and the colors of the `Track` and of the
+shortest thumb (`MinLength`), a cap on the thumb's share of the track
+(`MaxLengthRatio`, in `(0, 1]`, with `0` uncapped and `1` overriding a
+theme's cap to uncapped), and the colors of the `Track` and of the
 `Thumb` at rest, `Hover`ed and `Active` while dragged. A zero field
 follows the theme. Set it in a theme for every bar of the app
 (`Theme.ScrollbarStyle`, with `Theme.ScrollbarWidth` the thumb's width),
