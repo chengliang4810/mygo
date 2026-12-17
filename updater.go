@@ -236,10 +236,6 @@ func (u *UpdaterModule) SetPrereleases(on bool) { prereleases.Store(on) }
 // Prereleases reports whether Check offers prereleases (SetPrereleases).
 func (u *UpdaterModule) Prereleases() bool { return prereleases.Load() }
 
-// CompareUpdateVersions orders release versions as Updater.Check does.
-// It returns -1, 0, or 1 when a is older than, the same as, or newer than b.
-func CompareUpdateVersions(a, b string) int { return update.Compare(a, b) }
-
 // RolledBack returns the version of an update that was undone, the first
 // time it is called after that, so that the app can tell the user once:
 // its first start ended before it showed a window, as when it crashed, and
