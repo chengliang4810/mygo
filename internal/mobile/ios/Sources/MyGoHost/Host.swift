@@ -180,7 +180,9 @@ final class Host: NSObject, HostCalls, UNUserNotificationCenterDelegate, UIDocum
         Navigation.shared.push(w, over: p, title: c.title, animated: c.animated, hideTabs: c.hideTabs)
     }
     func setStack(_ c: SetStackCall) -> SetStackReply {
-        if let w = windows[c.id] { Navigation.shared.setStack(w, titles: c.titles, keys: c.keys, hideTabs: c.hideTabs) }
+        if let w = windows[c.id] {
+            Navigation.shared.setStack(w, titles: c.titles, keys: c.keys, hideTabs: c.hideTabs, preventPop: c.preventPop)
+        }
         return SetStackReply()
     }
     func stackShown(_ c: StackShownCall) { windows[c.id].map { Navigation.shared.stackShown($0) } }
@@ -647,15 +649,21 @@ final class Host: NSObject, HostCalls, UNUserNotificationCenterDelegate, UIDocum
         return AudioCloseReply()
     }
 
+    private lazy var selectionHaptic = UISelectionFeedbackGenerator()
+    private lazy var lightHaptic = UIImpactFeedbackGenerator(style: .light)
+    private lazy var mediumHaptic = UIImpactFeedbackGenerator(style: .medium)
+    private lazy var heavyHaptic = UIImpactFeedbackGenerator(style: .heavy)
+    private lazy var notificationHaptic = UINotificationFeedbackGenerator()
+
     func haptic(_ c: HapticCall) {
         switch c.kind {
-        case "selection": UISelectionFeedbackGenerator().selectionChanged()
-        case "light": UIImpactFeedbackGenerator(style: .light).impactOccurred()
-        case "heavy": UIImpactFeedbackGenerator(style: .heavy).impactOccurred()
-        case "success": UINotificationFeedbackGenerator().notificationOccurred(.success)
-        case "warning": UINotificationFeedbackGenerator().notificationOccurred(.warning)
-        case "error": UINotificationFeedbackGenerator().notificationOccurred(.error)
-        default: UIImpactFeedbackGenerator(style: .medium).impactOccurred()
+        case "selection": selectionHaptic.selectionChanged()
+        case "light": lightHaptic.impactOccurred()
+        case "heavy": heavyHaptic.impactOccurred()
+        case "success": notificationHaptic.notificationOccurred(.success)
+        case "warning": notificationHaptic.notificationOccurred(.warning)
+        case "error": notificationHaptic.notificationOccurred(.error)
+        default: mediumHaptic.impactOccurred()
         }
     }
 
@@ -675,6 +683,13 @@ final class Host: NSObject, HostCalls, UNUserNotificationCenterDelegate, UIDocum
     func setBackAvailable(_ c: SetBackAvailableCall) {}
     func showMagnifier(_ c: ShowMagnifierCall) { surface(c.id)?.showMagnifier(c) }
     func hideMagnifier(_ c: HideMagnifierCall) { surface(c.id)?.hideMagnifier() }
+    func pictureInPicture(_ c: PictureInPictureCall) { surface(c.id).map { PictureInPicture.shared.set(c, in: $0) } }
+    func releasePictureInPicture(_ c: ReleasePictureInPictureCall) -> ReleasePictureInPictureReply {
+        PictureInPicture.shared.release(c.player)
+        return ReleasePictureInPictureReply()
+    }
+    func togglePictureInPicture(_ c: TogglePictureInPictureCall) { PictureInPicture.shared.toggle(c.player) }
+    func pictureInPictureRestored(_ c: PictureInPictureRestoredCall) { PictureInPicture.shared.restored(c.player) }
     // Go lays out and draws text with Core Text on iOS.
     func textMetrics(_ c: TextMetricsCall) -> TextMetricsReply { TextMetricsReply() }
     func measureText(_ c: MeasureTextCall) -> MeasureTextReply { MeasureTextReply() }

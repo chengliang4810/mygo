@@ -1224,6 +1224,16 @@ func (r *bytesBody) Read(p []byte) (int, error) {
 
 func (r *bytesBody) Len() int { return len(r.b) }
 
+// BodyBytes returns the request's body held in memory, if it is one
+// (BytesBody), without copying or consuming it.
+func (r *SchemeRequest) BodyBytes() ([]byte, bool) {
+	bb, ok := r.Body.(*bytesBody)
+	if !ok {
+		return nil, false
+	}
+	return bb.b, true
+}
+
 func (*bytesBody) Close() error { return nil }
 
 // SchemeResponder delivers a custom protocol response to the webview.
@@ -1425,11 +1435,18 @@ type LaterClipboard interface {
 	WriteTextThen(text string, done func(error))
 }
 
+// FileManager selects a file or directory in its parent. It is separate
+// from Shell so apps that bind services only link it when they use it.
+type FileManager interface {
+	ShowItemInFolder(path string)
+	// RevealItem reports the result on the main thread. The path is absolute.
+	RevealItem(path string, done func(error))
+}
+
 // Shell integrates with the desktop environment.
 type Shell interface {
 	OpenExternal(url string) error
 	OpenPath(path string) error
-	ShowItemInFolder(path string)
 	TrashItem(path string) error
 	// TrashItemResult moves the item at path to the trash and returns the
 	// path where it landed inside the trash directory. It is supported on
@@ -1456,6 +1473,21 @@ type Shell interface {
 	// is supported on macOS, Linux and Windows; other platforms return
 	// (Application{}, ErrUnsupported).
 	DefaultApp(url string) (Application, error)
+}
+
+// ProcessLauncher lets a Shell handle process launches itself (the fake
+// records them). Native launchers are functions so an app that never
+// launches a process doesn't link them through its Shell's method set.
+type ProcessLauncher interface {
+	LaunchExecutable(path string, options LaunchOptions) error
+}
+
+// LaunchOptions describes the arguments, environment and working directory
+// of a new process. A nil Env inherits, an empty one starts clean.
+type LaunchOptions struct {
+	Args []string
+	Env  []string
+	Dir  string
 }
 
 // Application is an installed application (Backend.Applications): Path is
@@ -1516,6 +1548,12 @@ type Preferences struct {
 	// HighContrast asks for more contrast: macOS's Increase Contrast,
 	// Windows's contrast themes, the desktop portal's higher contrast.
 	HighContrast bool
+	// AlwaysShowScrollbars reports that the desktop prefers scroll bars to
+	// stay visible rather than hide until scrolling: macOS's "Show scroll
+	// bars: Always" (or an external mouse under "Automatically based on
+	// mouse or trackpad"), Windows's "Always show scrollbars", and Linux's
+	// gtk-overlay-scrolling or GNOME's overlay-scrolling turned off.
+	AlwaysShowScrollbars bool
 	// TextScale is how many times larger than usual text should be, as
 	// Windows's and GNOME's text size settings say; 0 or 1 for usual.
 	TextScale float64
@@ -1527,6 +1565,24 @@ type Preferences struct {
 	// touch screen, and NoAnyHover that none can (hover and any-hover:
 	// none).
 	NoHover, NoAnyHover bool
+	// Touch is the system's thresholds of touch gestures, where it has
+	// its own.
+	Touch TouchConfig
+}
+
+// TouchConfig is the system's thresholds of touch gestures, as Android's
+// ViewConfiguration for the device and the user's settings: zero for
+// MyGo's own.
+type TouchConfig struct {
+	// Slop is how far, in DIPs, a finger moves before it scrolls rather
+	// than presses, and PagingSlop before it turns a pager's page.
+	Slop, PagingSlop float64
+	// LongPress is how long, in milliseconds, a finger stays before it
+	// long-presses.
+	LongPress int
+	// MinFling and MaxFling are the slowest a lifted finger flings, in
+	// DIPs a second, and the fastest.
+	MinFling, MaxFling float64
 }
 
 // PointerAccuracy is how accurately a pointing device points.
@@ -1660,6 +1716,12 @@ type TrayHandler interface {
 	// AppearanceChanged tells that the bar the icon shows on turned dark
 	// or light.
 	AppearanceChanged()
+	// FileDragOver reports local files entering or leaving the icon when
+	// file drops are enabled (macOS).
+	FileDragOver(over bool)
+	// FilesDropped delivers local file paths dropped onto the icon when
+	// file drops are enabled (macOS).
+	FilesDropped(paths []string)
 	// VisibleChanged tells that the icon became visible or hidden (for
 	// example, when the user ⌘-drags a removable icon out of the macOS
 	// menu bar).
@@ -1680,6 +1742,16 @@ type Tray interface {
 	// Dark reports whether the bar the icon shows on is dark.
 	Dark() bool
 	SetImage(png []byte, template bool) error
+	// SetImageSize replaces the icon with a PNG image at an explicit logical
+	// size in points where supported (macOS); an empty png clears the image.
+	// Platforms without explicit logical sizing fall back to SetImage.
+	SetImageSize(png []byte, template bool, width, height int) error
+	// SetAccessibilityLabel sets the accessibility label describing an
+	// image-only status item (macOS). Other platforms ignore it.
+	SetAccessibilityLabel(label string)
+	// SetFileDropEnabled opts the status icon into native file drops (macOS).
+	// Other platforms ignore it.
+	SetFileDropEnabled(enabled bool)
 	SetTitle(title string)
 	// SetTitleMonospaced draws the title in the system's monospaced font,
 	// every character as wide as the others, where the icon has a title

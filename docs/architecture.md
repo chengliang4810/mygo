@@ -615,6 +615,15 @@ by `mygo build` with `mygo_noinspector`) leave out its downloader and
   `platform.StyleBackend`, which only Linux and the fake backend
   implement, so apps that never set a sheet do not link it; one set on the
   main goroutine before `Run` waits in `pendingGTKCSS` until `Init`.
+- While the app chooses light or dark and the window background GTK
+  resolves has the other appearance, as where the user's `gtk.css` names
+  the theme's colors for the desktop's scheme (KDE's `colors.css` for
+  Breeze), the theme's colors of the app's appearance are a provider of
+  their own (`keepThemeColors`, `themecolors.go`) at
+  `GTK_STYLE_PROVIDER_PRIORITY_USER`: the `@define-color` rules of the
+  variant as `gtk_css_provider_load_named` loads it, added after the
+  user's `gtk.css` and under the app's sheet, which is added again after
+  them. `SetSource` and a change of `gtk-theme-name` check again.
 - `WEBKIT_DISABLE_DMABUF_RENDERER=1` is set before GTK starts unless the
   user set it, which avoids blank webviews on NVIDIA drivers, VMs and
   containers, at the cost of drawing pages on the CPU. `App.SetDMABUFRenderer`
@@ -874,13 +883,14 @@ serves StatusNotifierItem and dbusmenu over D-Bus itself.
   the maximize button opens no snap layouts while the window is not
   maximized. Windows 10, which has no snap layouts, keeps none: over a
   window that keeps any of its top it draws its whole title bar. A
-  resizable window without a caption on Windows 10 takes the visible pixel
-  of its borders into its client area too, where the content covers the
-  line DWM draws there, white while it is active whatever the content
-  (#916, #3197), and its frame is not
-  extended for the shadow, which its invisible borders cast: extended, it
-  shows as a white line along the top. Other windows without a caption
-  extend it by a pixel, without which a window with no borders has no
+  resizable window without a caption on Windows 10 gives its left, right
+  and bottom borders to the client area too (`sideBorders`): DWM draws a
+  line along their inner edge there, in the theme's border color, white
+  while it is active, that nothing covers otherwise (#916, #3197, #3528).
+  Side edges, like the top edge below, resize it from over the content.
+  Windows without borders, that is those that do not resize and every one
+  without a caption on Windows 10, extend their frame a pixel into the
+  client area (`SetHasShadow`), without which they have no
   shadow. A frameless window without a shadow, borders or a
   `CornerRadius` is a popup (`WS_POPUP`, `drawsAll`): Windows gives every
   overlapped window a caption, whatever its style, and keeps a window
@@ -899,7 +909,12 @@ serves StatusNotifierItem and dbusmenu over D-Bus itself.
   on, so it resizes; Windows Terminal's caption works the same way. Below
   it, `--app-region: drag` still moves the window. It spans a frameless
   window and stops at a hidden title bar's buttons, and hides while the
-  window is maximized, in full screen or not resizable.
+  window is maximized, in full screen or not resizable. On Windows 10 side
+  edges, windows of the same kind as wide as the borders were
+  (`frameInset`), go along the left, the right (below the buttons) and
+  the bottom, and answer `HTLEFT`, `HTRIGHT`, `HTBOTTOM` and the corners
+  near their ends: a message of the window could not answer for the
+  webview's window, which belongs to WebView2's process.
 - A hidden title bar (`titlebar.go`) gets its controls from a child window
   above the webview's, beside the top edge. The buttons are a layered
   window (`UpdateLayeredWindow`, premultiplied BGRA): Segoe Fluent Icons
@@ -1124,7 +1139,9 @@ gained one field, `SurfaceNative.Canvas`.
   held, which comes as a `pointermove` with its `button`, is a
   `PointerDown` or `PointerUp` as on the desktops (`chord`); their
   `pointerType` and `pressure` are the device and the pressure
-  (`device`). `pointercancel`, the browser taking the pointer, as a touch
+  (`device`), `timeStamp`, `tiltX`, `tiltY` and `twist` the time and the
+  pen's angles (`pointerSample`), and the moves the browser merged into
+  one (`getCoalescedEvents`) are a `PointerMove` each. `pointercancel`, the browser taking the pointer, as a touch
   it scrolls the page with, is a `PointerCancel`, not a release. `wheel` events scroll, lines and pages
   turned into DIPs, notches of 120 not `Precise`. The textarea, out of
   sight at the caret (`SetTextInput`), has the keyboard: `keydown` and
@@ -1155,12 +1172,20 @@ gained one field, `SurfaceNative.Canvas`.
   call `ThemeChanged`; the root's `data-mygo-theme` (watched by a
   `MutationObserver`) chooses the appearance over the media's. `ShowMessageBox` uses `alert` and `confirm`.
 - **History** (`ui/router_js.go`): the first `ui.Router` a window (not a
-  `Tester`) shows claims the tab's history, through hooks the router calls
-  (`browserHistory`, nil elsewhere). Its location goes in the URL's
-  fragment and the number of its entry (`Router.base + at`, `base`
+  `Tester`) shows that allows it (`HistoryMode` other than `HistoryMemory`)
+  claims the tab's history through `getBrowserHistory` (nil elsewhere). Its
+  location goes in the fragment by default, or in the path under `BasePath`
+  and the query with `HistoryPath`, and its entry number (`Router.base + at`, `base`
   counting the entries dropped past `maxHistory`) in `history.state`:
-  `Push` is `pushState`, `Replace` `replaceState`, `Go` `history.go`,
-  whose `popstate` finds the router there already. A `popstate` of the
+  `Push` is `pushState`, `Replace` `replaceState`, `Go` `history.go`.
+  The router moves at once and `sync` has the tab follow: it writes the
+  entries the tab lacks (`routeEntry.inTab`) and goes to the one shown,
+  waiting for the `popstate` of each `history.go`, as browsers go through
+  their history later. In browsers `maxHistory` is 50, as many as they keep, and
+  the router drops the entries they forgot (`forget`), counted with the
+  Navigation API where there is one: Chrome keeps a page from before the app
+  and forgets the app's own that the user did nothing at. So what `Router.BeforeNavigate` refuses or
+  redirects after the browser moved needs nothing of its own. A `popstate` of the
   browser's own buttons goes to the entry of its number; one just before
   the router's first or after its last, as after a reload (which takes
   the number of the browser's entry for the router's), becomes the
@@ -1255,7 +1280,11 @@ exclude `ios` and `android`, which their constraints otherwise include.
   the transaction before answering, as Metal's frames show without
   waiting for UIKit's commit. A screen the user pops (`StackPopped`)
   takes the router back; the surface hides under the snapshot until the
-  core presented the page there (`StackShown`). The router shows each
+  core presented the page there (`StackShown`). A screen with `PreventPop` (`Route.PreventPop`)
+  has a `backAction`, which reports `StackPopAttempt`, and no swipe back;
+  `StackController` refuses the pops of the menu the back button shows when
+  held, which UIKit makes past that action. Elsewhere the router asks the
+  page itself (`Router.userBack`). The router shows each
   page at once there, the system moving the screens; on Android the
   toolbar alone follows the stack and the router slides the pages. Each
   screen of native UI on iOS holds an empty scroll view over the surface
@@ -1325,7 +1354,9 @@ exclude `ios` and `android`, which their constraints otherwise include.
   for Go's first frame on it (`surfaceRedrawNeededAsync`; Go tells it with
   `FirstFrame`, again after each `SurfaceRenew`), as the splash does, for
   4 seconds at most.
-- **Input.** A finger is the pointer while it touches (`SurfaceEvent.Touch`,
+- **Input.** The hosts send each sample the system merged into a move as a
+  `Touch` of its own, with its time and a pen's angles, which they turn into
+  Pointer Events' (`penAngles`, `stylusTilt`). A finger is the pointer while it touches (`SurfaceEvent.Touch`,
   the first one; two pinch), and `ui` pans what scrolls under one that
   moves and flings it on (`ui/touch.go`, reached only where touches come:
   `touch_mobile.go`, or a Tester touching). A finger on what scrolls
@@ -1424,9 +1455,13 @@ document start into the main frame. It installs:
   ignored (`dragstart`/`dragend` tracking), and so are drops the page
   handles; where the page does not handle dragged files, bubbling
   `dragover`/`drop` listeners cancel them, so a drop reaches Go instead of
-  the engine replacing the page with the file. Paths go to Go listeners and,
-  as the `mygo:file-drop` event, to trusted pages only. Event names starting
-  with `mygo:` are reserved.
+  the engine replacing the page with the file. WebKitGTK since 2.50.3 hides
+  dragged files from pages, which see a `text/uri-list` without
+  `text/plain`, so on Linux the bridge takes that for files; a page can make
+  such a drag itself, unseen by the bridge in an iframe, so the backend
+  reads no paths from the drags of the app's own pages. Paths go to Go
+  listeners and, as the `mygo:file-drop` event, to trusted pages only. Event
+  names starting with `mygo:` are reserved.
 
 - The page's theme color (`theme-color.ts`, `Page.ThemeColor`): the first
   `<meta name="theme-color">` of the head whose `media` matches and whose
@@ -1776,7 +1811,9 @@ frontend (`mygo:` and the `mygo dev` server), custom-scheme pages
 servers in development, and origins listed in `PageOptions.TrustedOrigins`
 (`"*"` trusts everything). The decision is
 recomputed on every committed navigation. Untrusted calls are rejected
-without running any Go code.
+without running any Go code, on the main thread and from the call's id
+and token alone (`refuseCall`): their arguments are never decoded, so a
+page cannot make the process decode a call it may not make.
 
 `PageOptions.Untrusted` (`Window.untrusted`, fixed when the window or web
 view is made) makes `isTrusted` false whatever the URL, for a plugin's UI
@@ -2392,7 +2429,8 @@ as in Tauri:
   Apple Events, and SIGINT/SIGTERM alike (`signal_unix.go`; a second signal
   exits immediately).
   When the OS ends the session instead (`AppHandler.Terminating`:
-  `WM_ENDSESSION` on Windows, `applicationWillTerminate:` on macOS), the
+  `WM_ENDSESSION` on Windows, the quit Apple Event's `why?` parameter
+  or `applicationWillTerminate:` on macOS), the
   loop does not stop first: `Application.endSession` calls the same
   listeners, with `QuitEvent.SessionEnding` set and what they prevent
   ignored, then `finish`; it skips them when a quit's sequence ran or is
@@ -2445,6 +2483,14 @@ as in Tauri:
   a window maximized: `zoom:` on macOS, `gtk_window_maximize` before
   mapping on Linux, `SW_SHOWMAXIMIZED` on the first show on Windows, where
   `Maximize` on a hidden window also waits for it to be shown.
+  On macOS, one that starts in full screen (`WindowOptions.FullScreen`)
+  goes there on the main loop's next turn after it is first ordered in
+  (`enterFullScreenLater`), as `toggleFullScreen:` shows a hidden window;
+  `IsFullScreen` reports it in full screen until then, for its saved
+  state. `App.SetActivationPolicy` waits for a window on its way into full
+  screen (`enteringFullScreen`, from `windowWillEnterFullScreen:` until it
+  is there, fails or closes): AppKit leaves the window on a Space that
+  does not show where the Dock icon hides meanwhile (#2642).
 - Deep links (`deeplink.go`). `mygo build` and `mygo dev` link the name,
   version, identifier and `urlSchemes` of the configuration into the binary
   (`-X …packageName=…`), which is how Linux builds know them (`IsPackaged`,
@@ -2520,7 +2566,10 @@ as in Tauri:
   (`.mygo/dev/relaunch-args`), and `mygo dev` starts the same build again
   with them, also when that happens before it was ready.
 - Updates (`updater.go`, `internal/update`, `cmd/mygo/updates.go`), in pure
-  Go on every platform. `mygo keygen` creates an Ed25519 key pair; with
+  Go on every platform. `mygo keygen` creates an Ed25519 key pair, and
+  with `-algorithm` an ML-DSA or SLH-DSA one for `updates.publicKeys`,
+  whose signatures `internal/update/pq` makes and checks; only builds with
+  such keys link it (the tag `mygo_updates_pq`, `updater_pq.go`); with
   `updates` in the configuration (the public key, and a GitHub repository or a base
   URL) `mygo build` links the manifest URL of the target and the public key
   into the app, and when the private key is available
@@ -3854,7 +3903,8 @@ closed window is retained.
     showed) and its nearest `Boundary.Wait` is told; an error marks it
     `failed` and goes to the nearest `Boundary.Fail`, as a panic does.
     When it next runs through, `settled` tells `Ready` or `Recover`, which
-    is how `ui.Loading` reveals and `ui.Errored` heals by itself;
+    is how `ui.Loading` reveals and `ui.Errored` heals by itself; a failed
+    memo settles too once no effect reads it (`settleUnread`);
     `Node.Retry` (an Errored's reset) asks failed asyncs again
     (`OnRetry`) and reruns. The read path pays one byte test when nothing
     is pending. `IsPending(fn)` runs fn under a probe node and follows the
@@ -3862,7 +3912,11 @@ closed window is retained.
     (`ui/async.go`, `NewAsync`, `NewAsyncFunc`) drives one from a `Watch`
     on its key, running the fetch on a goroutine with a context canceled
     on a new key or disposal, dropping superseded results by a sequence
-    number, and posting them back. `Owner.SetBoundary` (`ui.Errored`,
+    number, and posting them back. `NewAsyncSource` gives a `ui.Async[T]`
+    the app drives itself, for a cache or a subscription: what is resolved
+    before the first read never holds a reader. `Retry` collects the failed
+    asyncs before it asks any again, as an `OnRetry` may resolve and flush
+    at once, changing the links it walks. `Owner.SetBoundary` (`ui.Errored`,
     `ui.Loading`, in `ui/boundary.go`) and `Owner.OnError`/`Owner.Throw`
     route failures. Writes under an owned scope (a component's body, an
     effect, a memo or a binding; not a watch's apply or a handler, and
@@ -3880,6 +3934,23 @@ closed window is retained.
     (`Watch.Static`, `Effect.Static`), which nothing will run again
     (`StaticEffects`); bindings of properties are not reported, as a
     function of values fixed at creation is fine there.
+    A memo disposed with its owner keeps its last value, and `mark`
+    skips it, so its readers never run for it again. A read of one
+    (`Memo.Get`, which takes its slow path for a disposed memo, or
+    `Peek`) calls `reactive.DisposedRead`, and a memo disposed with
+    readers is kept (`gone` in `internal/reactive/disposed.go`, only
+    while `reactive.DisposedDepended` is set) until no `Dispose`,
+    batch, flush or computation runs and any enclosing teardown (such
+    as a window closing) finishes, when each reader still not going
+    calls `DisposedDepended`: a teardown that took the memo and its
+    readers together reports nothing. Reads in a disposal (cleanups)
+    and by a reader that is disposed or playing its Exit are not
+    reported. An exiting reader's surviving dependencies are checked
+    again if it returns before the animation ends. `NodeFunc` gives the function
+    of the memo and of the reader, whose place the reports name
+    (`ui/disposedmemo.go`: `Tester.DisposedMemos`, and the
+    inspector's Issues). Untagged builds without the hooks don't collect
+    reports. `mygo_noinspector` compiles out the diagnostic checks.
   - *Stores* (`internal/reactive/store.go`, `reconcile.go`; aliased as
     `ui.Store`). A store is a tree of nodes, each with a version: the
     root, the `Field`s readers made (lenses, `func(*T) *E`, kept in their
@@ -3913,7 +3984,20 @@ closed window is retained.
     owner and a scaffolding group of its own, kept only once it ran
     through, so a run that reads an async not ready or panics leaves what
     showed; meanwhile `engine.replacing` makes the old elements count as
-    leaving for `Transition.AfterExits`). `ui.Loading` and `ui.Errored`
+    leaving for `Transition.AfterExits`). Testers and windows with
+    developer tools count what each run made anew (`ui/remakes.go`: a
+    `remakeLog` held by a Tester's host or the inspector, reached by
+    `engine.remakeLog` behind `inspectorBuilt`, so builds without the
+    inspector link none of it and other windows pay a nil test per
+    boundary and per frame): `dynamic.rk` names the
+    call site, `leaving` counts each child of what showed before it
+    departs, as at once or playing its `Exit` by its flags after, and
+    the frame's end counts what the group holds then, so the rows a
+    list mounts as it lays out are the boundary's. A run of a frame
+    inside another's group is marked `Inside` it, whose count holds its
+    nodes. A `DynamicOn` key that changed while printing the same
+    (`%#v`, on the 1st, 2nd, 4th, 8th... change of a place) is a hint
+    of a key equal by identity alone. `ui.Loading` and `ui.Errored`
     make their content in one group and their fallback in the next,
     hiding the content (`flagHidden`) while the fallback shows. While
     views mount or `Children`, `Show`, `For`,
@@ -3938,7 +4022,36 @@ closed window is retained.
   node (`remove`/`retire`) marks `flagRemoved`, disposes any `x.owner`, runs
   `x.gone`, clears hover/focus/press, and appends it to `retired`;
   `engine.recycle` frees retired slots after the frame presents, bumping `gen`
-  so stale `Element` handles cannot alias recycled nodes.
+  so stale `Element` handles cannot alias recycled nodes. A window out of sight
+  draws no frame, so the first node retired outside a frame asks whether the
+  window shows; if not, the host frees the retired nodes and sweeps the styles
+  once idle (`engine.tidy`, from `windowHost.idle`).
+- **Moves** (`ui/reparent.go`). `Element.ReparentTo` and `ReparentBefore` unlink
+  a node and insert it under another parent, or before a sibling there, keeping
+  its node, state and bindings; a failed move changes nothing. They check
+  everything first: one window, one top (the view or a layer) and not its root,
+  no text run nor group moved (nor a text as parent), no cycle, parents alive,
+  and no ancestor playing an Exit. Both parents must share the nearest
+  lifetime boundary (`groupBoundary` in `node.grp`), managed container, or
+  view or layer root. These checks follow the tree. Bindings created in
+  another scope through `Children` still end with that scope.
+  Mark subtrees whose contents can be replaced independently, such as a
+  reactive Show branch, each For row and both runs of a Dynamic while the
+  next is built. Static Show groups need no boundary. These bits leave owner
+  disposal alone and require no nodeExt per row. Managed children
+  (`groupManaged`, as in a Table, Form, virtual list or Placer) stay put
+  even through transparent groups. The container itself can move as a unit.
+  A container may also answer for its
+  own children: `childReleaser` refuses a move out, `childAdopter` refuses one
+  in or picks the place (a Toolbar keeps its overflow button last), and
+  `childMoved` hears of moves of anything below it (a toolbar takes its look off
+  what leaves and puts it on what comes, and drops what leaves its overflow
+  menu). A focused control keeps focus while the ancestors that gained or
+  lost it update their FocusWithin styles and readers, unless it is now
+  in a disabled, hidden, invisible or inert element, which takes the focus off
+  it; a disabled one ends a press on it too. If the pointer was on it, the next
+  frame hovers the ancestors it has now (`hoverLost`). That frame lays it out
+  and paints it where it now is.
 - **Style attributes** (`style`, `internal/styleattr`, `ui/styleattrs.go`).
   An app styles an element with attributes of package `style` (imported
   as `s`): `s.Width(240)`, `s.Hover(…)`, `s.When(cond, …)`, bundles made
@@ -4053,7 +4166,12 @@ closed window is retained.
   and `maxW2`/`maxH2` → `mw2`/`mh2`, stamped by layout pass `mpass`/`mpass2`)
   so flex parents measuring a child unconstrained and then constrained hit the
   cache on subsequent frames; `arrange` skips any clean subtree whose assigned
-  size did not change. Virtual containers (`flagVirtual`, `virtualLayout` in
+  size did not change. A container with one child to lay out whose box
+  cannot change (a relayout boundary, or a row of a scroll view whose
+  content keeps its height) arranges that child alone, not its siblings
+  (`tryFastArrange`): a child's own `dirtyLayout` says what is in it
+  changed, as a restyle that may move it among its siblings marks its
+  parent's `dirtyKid` many (`reslot`). Virtual containers (`flagVirtual`, `virtualLayout` in
   `ui/virtual.go`, backing `List`, `Table`, `Tree`, and `GridView`, plus
   `Placer` in `ui/hooks.go` for `ui/editor`) materialize only the rows in view
   plus `virtualOverscan` (2), anchor their scroll position by an anchor row
@@ -4097,8 +4215,10 @@ closed window is retained.
   in its bitmap as a `scene.Surface` (`Bitmap.showPicture`), which
   renderers sample where the decoder left it: Metal wraps a
   `CVPixelBuffer`'s IOSurface planes with a `CVMetalTextureCache` and
-  keeps the `CVMetalTexture`s until the frames in flight that read them
-  completed; Direct3D opens the engine's shared texture (an NT handle,
+  retires unused native video textures after each frame. It keeps the
+  `CVMetalTexture`s until the frames in flight that read them complete.
+  Idle trimming drains the remaining references and the texture cache
+  once the GPU finishes. Direct3D opens the engine's shared texture (an NT handle,
   BGRA, which the engine converts into on its own device) once by its
   `NativeID` and reads it under its keyed mutex (key 0) within the frame;
   GL uploads NV12 planes, 1.5 bytes a pixel, or in browsers the element,
@@ -4125,6 +4245,35 @@ closed window is retained.
   view did not show it (`engine.sweepVideos`); one with sound plays on.
   On Windows, arm64's doubles go through two thunks of machine code, as
   `syscall` passes and returns only integers there.
+  Picture in picture (`ui/video_pip.go`) goes through the window's
+  `platform.PictureInPictureSurface`. The player calls it only after the
+  app calls `TogglePictureInPicture` or
+  `SetPictureInPictureAutomatically`. An engine that plays with a player
+  object of the system's media framework implements `media.NativePlayer`,
+  which returns the `AVPlayer`, the `IMFMediaEngine` or the `playbin`, as
+  `VideoPlayer.NativePlayer` gives it to apps. Where the window has such a
+  surface (iOS), the player hands it that pointer with the frame of the
+  element showing the video. After each frame, the
+  window sends that frame again if it moved. On iOS, the Swift host
+  (`PictureInPicture.swift`) attaches an `AVPlayerLayer` to the
+  `AVPlayer`, puts it in a view at that frame under the surface's layer,
+  behind the content, and creates an `AVPictureInPictureController` on it,
+  so the system animates from and back to the video. The wire carries the
+  `PictureInPicture`, `ReleasePictureInPicture`, `TogglePictureInPicture`
+  and `PictureInPictureRestored` calls and the `PictureInPictureChanged`
+  and `PictureInPictureRestore` events. The host keeps the system's
+  restore completion until Go sends `PictureInPictureRestored`, which it
+  does after the app's handler ran and the next frame showed the video.
+  The host completes it by itself after a second if no frame comes. The
+  AVFoundation engine treats rate changes it did not make as the system's
+  plays and pauses, as picture in picture's buttons, a call or lost
+  headphones make, and the player reads them each time it moves the video
+  on (`media.Follower`). The engine sets the player's `defaultRate`
+  to the app's rate, so the system's play button keeps it. A muted video
+  keeps playing while the app is out of sight. As the app goes to the
+  background, the host takes the player off each layer not in picture in
+  picture, since iOS pauses a player whose layer shows, and puts it back
+  as the app returns.
 - **Motion and transitions** (`ui/motion.go`, `ui/transition.go`,
   `ui/content.go`). Animation lives below the view on retained node tracks
   (`nodeExt.motion`, `nodeExt.content`), stepped by `engine.motion.tick`
@@ -4821,7 +4970,14 @@ closed window is retained.
   without trying the atlas, in that paint and the `pathCrowdedPaints`
   after it, so that the text gets their room. Only a mask's cells that
   are not empty are drawn, and paths drawn there whole take tiles of 128
-  pixels. A layer composites what
+  pixels. A tile of a dashed stroke strokes only the dashes within its
+  reach (`strokeDash`), not every dash of the path, and the rasterizer
+  sums each row only from the first to the last cell its edges reached
+  (`vec.Rasterizer`'s spans), filling the rest, so that a long thin
+  path's masks cost about what its ink does. Under a transform, as a
+  layer composites masks under a pan and zoom, the CPU renderer skips
+  the cells of pixels that sample none of a large mask's ink
+  (`raster.inkCells`), and the pixels whose samples are empty. A layer composites what
   its paths would, within the rounding of its 8 bits, and ends with a
   part painted again by itself (`paintPart`), whose layers its next paint
   reuses. The first spill is logged once, and so is a path that still
@@ -4965,7 +5121,16 @@ closed window is retained.
   pointer by the boxes of its runes (`Selection`) and gives it its hover,
   its clicks, its tooltip and its menu; it keeps the focus while Tab
   walks its links, and paints their focus rings. A run's box (`absRect`)
-  is around its words, for its tooltip and the `Tester`. Assistive
+  is around its words, for its tooltip and the `Tester`. A run with a
+  pose or a blur paints apart (`ui/richtext_pose.go`): the paragraph
+  paints the other runs' words, then each such run's under its pose,
+  a blurred one's into a layer of its own (the run's `Element.Blur`
+  state, `ui/richtext_blur.go`) drawn blurred as an element's is; the
+  pointer finds a posed run's words where they show. A pose in 3D is a
+  projective map (`pose3D`), under which the glyphs, or the blurred
+  layer, paint as an element's do in every renderer; with
+  `BackfaceHidden`, a run whose back it turns paints nothing, takes no
+  pointer and reads offscreen (`backTurned`, as `visiblePart`). Assistive
   technology sees the links and the elements that are more than text as
   nodes inside the paragraph's. All of it is reached through
   `engine.inline`, which `RichText` sets, so that apps without one link
@@ -5176,18 +5341,24 @@ closed window is retained.
     Windows sends it `WM_PAINT` all the same, and uncloaks it after the
     one whose frame reached the surface (`platform.FirstFrameSurface`),
     or a second after it was shown without one (a timer, which only an
-    idle main thread lets fire); a refresh of DWM between the present and
-    its frame showing shows the background under the surface
-    (`fillUnder`). A window whose frames show through DirectComposition
-    (no redirection bitmap, as a flyout's, or web views over the frames)
-    has no pixels of its own there, and DWM would show it black for a
-    refresh or more: it stays cloaked until DWM composed the frame
+    idle main thread lets fire). A frame, presented or painted with GDI,
+    reaches DWM a refresh or more after the window, which would show
+    without it, so the window stays cloaked until DWM composed the frame
     (`DwmFlush` on a goroutine, within four refreshes at 60 Hz), then
-    uncloaks on the main thread (#1591). A window made hidden gets no `WM_PAINT`: its first frame is
-    drawn while it is hidden (`drawHidden`), which makes it ready to
-    show, and it uncloaks after its first `WM_PAINT` once shown; a
-    present that DXGI reports occluded leaves the next frame to draw
-    whole. Resizing the buffers takes DWM longer
+    uncloaks on the main thread (#1591, #3746). A window made hidden gets
+    no `WM_PAINT`: its first frame is drawn while it is hidden
+    (`drawHidden`), which makes it ready to show. It uncloaks right before
+    it shows, as DWM plays its open animation only for a window that is
+    not cloaked then (#3634); the animation fades it in, with its frame.
+    Only where the user turned window animations off does it show cloaked,
+    and uncloak as above. A frame drawn in memory while the window was
+    hidden, as the first is while the Direct3D device is made, is held and
+    painted as the window shows (`paintHidden`). GDI refuses, without an
+    error, pixels in memory that spans two reservations, as Go's heap has
+    every 4 MB on Windows: the rasterizer's are outside the heap
+    (`allocPixels`), and a frame GDI refuses is drawn from a DIB section
+    (`setDIBits`). A present that DXGI reports occluded leaves the next
+    frame to draw whole. Resizing the buffers takes DWM longer
     than a frame for a window about as large as a 4K screen, so while
     the window changes size the swap chain has three buffers a quarter
     larger than the window, until a frame a second after the last change,
@@ -5532,10 +5703,16 @@ closed window is retained.
   on a large window, where Metal takes 2 to 3. Every GPU renderer draws
   only what changed (above).
 
-  Two seconds after the last frame (`frameIdle`), the host frees the frame
+  Two seconds after the last frame (`frameIdle`), the host frees what a window
+  out of sight removed since (`engine.tidy`), and the frame
   drawn in memory, as large as the window, which the next frame draws whole,
-  and tells the surface it is idle (`platform.IdleSurface`): Linux's calls
-  glibc's `malloc_trim`. GTK paints a window it composites with OpenGL into
+  and tells the surface it is idle (`platform.IdleSurface`): Linux's frees
+  the spare buffers of its frames and calls glibc's `malloc_trim`. Linux
+  shows a frame drawn in memory as a `GdkMemoryTexture` of a buffer the
+  surface keeps (`framePool`), whose `GBytes` tells, as GTK lets go of it,
+  that it can take another frame: only what changed since the frame it
+  holds is copied into it, the damage of the frames between, as EGL's
+  buffer age has renderers do, two buffers while a window draws. GTK paints a window it composites with OpenGL into
   an image as large as what it repaints, the whole window for a whole
   frame, and glibc, raising its
   threshold for giving large blocks back as they are freed, kept one or two
@@ -5878,7 +6055,9 @@ make it work, and phones a fourth:
   `go tool mygo dev` and `build`; no Bun. Without a frontend in the
   configuration, `bindings` stays empty and the CLI writes no client.
 - Both templates install the `mygo-skills` stub embedded under
-  `cmd/mygo/template/shared/.agents/skills`, which tells agents to run the
+  `cmd/mygo/template/shared/.agents/skills` (its SKILL.md also in
+  `.claude/skills/mygo-skills`, where Claude Code reads skills, without
+  Codex's `agents/openai.yaml`), which tells agents to run the
   pinned CLI's `skills`: the guides embedded under `cmd/mygo/skills` (the
   automation one a copy of `mygo-automation`'s SKILL.md, which
   `TestAutomationSkillUpToDate` keeps the same). `install-skills [dir]`
@@ -6197,7 +6376,7 @@ make it work, and phones a fourth:
   `linux` key of their `mygo-plugin.json` (`linux_manifest.go`), which
   the CLI reads from the packages of the app (`packageDirs`): the app
   depends on what they depend on and recommends what they recommend,
-  and every app recommends the system keyring and the tray icon. Every
+  and every app recommends the system keyring. Every
   value is quoted for the shell, and `-upload` leaves it out (`uploads`
   takes only known kinds). `linux.formats` chooses which of the three
   packages a build writes (`writeLinuxPackages`), all by default; the
@@ -6279,6 +6458,8 @@ ui: `GOOS=js GOARCH=wasm go test -c` builds a test binary, which a page
 loads with `wasm_exec.js`, its arguments in `go.argv`, and logs to the
 console. Under Node (`$(go env GOROOT)/lib/wasm/go_js_wasm_exec`), with no
 page, the WebGL tests skip and text falls back to the stub engine.
+CI runs them under Node with `--single-threaded`, without which Node can
+hang as it exits ([nodejs/node#67596](https://github.com/nodejs/node/issues/67596)).
 
 The XDG variables let the URL scheme test check that GLib opens the scheme
 with the handler it registered; without them it writes to temporary
@@ -6349,9 +6530,10 @@ a longer timeout only makes that rarer. So:
   comes later: the backup's state rather than its file, an identity the
   watch saw rather than a stat after it, the input queue drained rather
   than bytes counted.
-- Native UI tests move the `ui.Tester`'s clock with `Advance`; it stands
-  still otherwise, so animations, delays and double clicks don't depend
-  on the machine.
+- Native UI tests move the `ui.Tester`'s clock with `Advance`; besides,
+  only its frames move it, 16 ms each (`Frame`, which every input step
+  ends with), never the wall clock, so animations, delays and double
+  clicks don't depend on the machine.
 - Performance is measured by counts (steps, allocations) in tests, by
   time only in benchmarks, which `bench.yml` tracks.
 - Checks that nothing happens (`select` on `time.After` with nothing to
@@ -6708,7 +6890,7 @@ which npm allows only for packages that exist: the first release uses an
 | secrets | Security.framework generic passwords in the login keychain (`SecItem*`), service and account as keytar | libsecret's `org.freedesktop.Secret.Generic` schema (attributes `service`, `account`), loaded on first use, libsecret 0.19 or later; no libsecret, no session bus (`g_bus_get_sync`) or no Secret Service on it (`G_DBUS_ERROR_SERVICE_UNKNOWN`, `NAME_HAS_NO_OWNER`, `NO_SERVER`) is `ErrUnsupported` | Credential Manager generic credentials (`CredWriteW`), target `service/account` |
 | vibrancy | all materials, behind pages and native UI; Liquid Glass (`NSGlassEffectView`) from macOS 26, the popover and HUD materials before, with a `tintColor` and the native UI's `Glass{Native}` placed over web views; frameless windows cut to `CornerRadius`; `SetActiveAppearance` through AppKit's private `_setForceMainAppearance:` | ignored | Windows 11 22H2 Mica, Acrylic, Tabbed, behind pages and native UI, in windows created with a material, which have no menu bar; Liquid Glass as Acrylic; frameless windows given a `CornerRadius` rounded by DWM |
 | active windows | the core's state, from key windows; materials follow AppKit's (`NSVisualEffectStateFollowsWindowActiveState`), but panels', flyouts' and kept ones' (`NSVisualEffectStateActive`) | the core's state, from GDK's focus; GTK's own title bar goes `:backdrop` as a focusable flyout takes the keyboard | the core's state, from `WM_ACTIVATE`; DWM's Mica and Acrylic follow the frame, kept active while the window's focusable flyout is (`WM_NCACTIVATE`) |
-| accent color and accessibility preferences | `NSColor.controlAccentColor` (10.14+), `accessibilityDisplayShouldReduceMotion` (10.12+), `accessibilityDisplayShouldReduceTransparency` and `accessibilityDisplayShouldIncreaseContrast` (10.10+), with `NSSystemColorsDidChangeNotification` and `NSWorkspaceAccessibilityDisplayOptionsDidChangeNotification`; no text scale | GTK's `gtk-enable-animations` and theme name, and the settings portal's `reduced-motion`, accent, contrast and GNOME's `enable-animations` and `text-scaling-factor` (`ReadAll`, `SettingChanged`); no reduced transparency; the pointing devices from the default seat's, as they come and go | DWM's `AccentColor`, `SPI_GETCLIENTAREAANIMATION`, Personalize's `EnableTransparency`, `SPI_GETHIGHCONTRAST` and Accessibility's `TextScaleFactor`, with `WM_SETTINGCHANGE`; the pointing devices from `SM_MOUSEPRESENT`, `SM_DIGITIZER` and tablet mode, not followed as they are plugged in |
+| accent color and accessibility preferences | `NSColor.controlAccentColor` (10.14+), `accessibilityDisplayShouldReduceMotion` (10.12+), `accessibilityDisplayShouldReduceTransparency`, `accessibilityDisplayShouldIncreaseContrast` (10.10+), and `NSScroller.preferredScrollerStyle` (`NSScrollerStyleLegacy`), with `NSSystemColorsDidChangeNotification`, `NSPreferredScrollerStyleDidChangeNotification` and `NSWorkspaceAccessibilityDisplayOptionsDidChangeNotification`; no text scale | GTK's `gtk-enable-animations`, `gtk-overlay-scrolling` and theme name, and the settings portal's `reduced-motion`, accent, contrast and GNOME's `enable-animations`, `overlay-scrolling` and `text-scaling-factor` (`ReadAll`, `SettingChanged`); no reduced transparency; the pointing devices from the default seat's, as they come and go | DWM's `AccentColor`, `SPI_GETCLIENTAREAANIMATION`, Personalize's `EnableTransparency`, `SPI_GETHIGHCONTRAST`, Accessibility's `TextScaleFactor` and `Control Panel\Accessibility`'s `DynamicScrollbars`, with `WM_SETTINGCHANGE`; the pointing devices from `SM_MOUSEPRESENT`, `SM_DIGITIZER` and tablet mode, not followed as they are plugged in |
 | preferred languages | the global `AppleLanguages` (`CFPreferencesCopyValue`), not the app's | `LANGUAGE`, then `LC_ALL`, `LC_MESSAGES`, `LANG`; read when asked, no changes reported | `GetUserPreferredUILanguages`, `WM_SETTINGCHANGE` "intl" |
 | regional formats | `autoupdatingCurrentLocale`, its calendar's first weekday, the hour of the skeleton "j"; `NSCurrentLocaleDidChangeNotification` and System Settings' distributed notifications | glibc's `nl_langinfo_l` of `LC_TIME` (`_NL_TIME_FIRST_WEEKDAY`, `T_FMT`), else by region | `GetLocaleInfoEx` of the user's default: `LOCALE_IFIRSTDAYOFWEEK`, `LOCALE_STIMEFORMAT` |
 | the app's language kept | `AppleLanguages` of the app's defaults | the file `locale` in PathUserData | the file `locale` in PathUserData, and the process's preferred UI languages |
@@ -6716,7 +6898,7 @@ which npm allows only for packages that exist: the first release uses an
 | `Theme.SetSource` | `NSApp`'s appearance (Aqua, DarkAqua, or none) | `gtk-application-prefer-dark-theme`; light also puts a theme named for its dark variant (Yaru-dark) in place of its light one (Yaru), which GTK and WebKitGTK otherwise take for dark, and the other sources reset the theme. Without a source, or with system, the setting follows the settings portal's `color-scheme` (GNOME's and KDE's dark style, which GTK 3 does not read) from `Init` on: dark where the portal prefers dark, else the desktop's own GTK settings | the title bars, menus and native UI, and pages through the DevTools protocol's emulated `prefers-color-scheme` |
 | `Theme.SetGTKCSS` | nothing | a `GtkCssProvider` for the default screen at `GTK_STYLE_PROVIDER_PRIORITY_USER`, replaced by the next sheet that parses | nothing |
 | a press the system cancels in native UI (`InputEvent.Canceled`, `PressCanceled`) | a context menu shown while a button is down, whose loop takes the release | `GDK_GRAB_BROKEN` of the pointer, as a menu or another window takes the grab; a touch's `GDK_TOUCH_CANCEL` taps nothing | a finger's canceled `WM_POINTERUP` or `WM_POINTERCAPTURECHANGED` taps nothing; `WM_CAPTURECHANGED` (and so `WM_CANCELMODE`) while a button is down; `WM_POINTERUP` with `POINTER_MESSAGE_FLAG_CANCELED` |
-| pointer device and pressure of native UI (`InputEvent.Pointer`, `Pressure`) | a mouse event's `subtype`: a tablet's pen (`NSEventSubtypeTabletPoint`, with `pressure`, or `TabletProximity`) or a touch; `tabletPoint:` events, a pen pressing harder or softer between moves, are moves where the pointer is | the event's source device (`gdk_event_get_source_device`): a pen or eraser, or a touchscreen, its pressure axis (`gdk_event_get_axis`); the area's own touches are fingers | a pen's `WM_POINTER` messages, left to `DefWindowProc` to make mouse messages of, give the pressure (`GetPointerPenInfo`), and the mouse messages' `GetMessageExtraInfo` (`MI_WP_SIGNATURE`) tells a pen's or a finger's; a finger's the surface takes, with its pressure (`GetPointerTouchInfo`), but for one landing on an embedded web view or a drag region, whose mouse messages tell a finger's |
+| pointer device, pressure, time and pen angles of native UI (`InputEvent.Pointer`, `Pressure`, `Time`, `TiltX`, `TiltY`, `Twist`) | a mouse event's `subtype`: a tablet's pen (`NSEventSubtypeTabletPoint`, with `pressure`, `tilt`, whose y is turned over, and `rotation`, or `TabletProximity`) or a touch; `tabletPoint:` events, a pen pressing or leaning otherwise between moves, are moves where the pointer is; `NSEvent.timestamp` | the event's source device (`gdk_event_get_source_device`): a pen or eraser, or a touchscreen, its pressure, tilt and rotation axes (`gdk_event_get_axis`); the area's own touches are fingers; `gdk_event_get_time` | a pen's `WM_POINTER` messages, left to `DefWindowProc` to make mouse messages of, give its samples (`GetPointerPenInfo`), with those Windows merged into one (`GetPointerPenInfoHistory`). Its moves go to the content once `DefWindowProc` had the message, but those after a press or a release wait (`surface.pen`) for its mouse message, which comes late, a press after several moves: `GetMessageExtraInfo` (`MI_WP_SIGNATURE`) tells a pen's or a finger's. A finger's the surface takes, with its pressure (`GetPointerTouchInfo`), but for one landing on an embedded web view or a drag region, whose mouse messages tell a finger's. The time is `PerformanceCount`, or a mouse's `GetMessageTime` |
 | cursors of native UI without a system cursor | `CursorWait`, `CursorHelp`, `CursorZoomIn`, `CursorZoomOut`, `CursorAllScroll` and `CursorCell` from AppKit's private class methods (`_waitCursor`, `_helpCursor`, …, looked up with `respondsToSelector:`), `CursorProgress` its `busyButClickableCursor`, else the nearest public cursor or the arrow | the CSS names from the cursor theme, then GDK's X cursors, then the nearest (`cursorFallbacks`) | `CursorZoomIn`, `CursorZoomOut` and `CursorCell` drawn (`CreateCursor`, `cursorMasks`), the others `IDC_APPSTARTING`, `IDC_WAIT`, `IDC_HELP`, `IDC_SIZEALL`, `IDC_NO` |
 | traffic lights, Dock | yes | ignored | ignored |
 | hidden title bar | AppKit's traffic lights over a full-size content view | GTK's title buttons in header bars over the page, per `gtk-decoration-layout`; none where the Wayland compositor decorates windows | caption buttons drawn in a layered child window, through DirectComposition over a material, light or dark per window (`SetWindowButtonsTheme`); snap layouts; a top edge that resizes |
@@ -6724,6 +6906,7 @@ which npm allows only for packages that exist: the first release uses an
 | file icons | `NSWorkspace iconForFile:` drawn into an sRGB `NSBitmapImageRep` at the size | GIO's `standard::icon`, or a desktop entry's `GAppInfo` icon, through `gtk_icon_theme_lookup_by_gicon` | `IShellItemImageFactory::GetImage` (`SIIGBF_ICONONLY`), a DIB with straight alpha |
 | icons of file types (`TypeIcon`) | `UTType typeWithFilenameExtension:` → `NSWorkspace iconForContentType:` (`iconForFileType:` before macOS 11), drawn as file icons | `g_content_type_guess` of a name with the extension → `g_content_type_get_icon`, through the icon theme | the image factory of a simple ID list (`SHSimpleIDListFromPath`), which needs no file, as file icons |
 | installed apps | `.app` bundles of the Applications folders, `NSFileManager displayNameAtPath:` and `NSBundle`, off the main thread; launched with `openURL:` | `g_app_info_get_all` filtered by `g_app_info_should_show`; launched with `g_app_info_launch` and GDK's launch context | `FOLDERID_AppsFolder` enumerated in an STA of its own; launched with `ShellExecute` of `shell:AppsFolder\<ID>` |
+| new processes (launch options) | `os/exec` on the executable or the bundle's `NSBundle.executablePath`, in a new session | `os/exec` in a new session and a systemd scope where available, executable paths only | `os/exec` on an explicit `.exe` with `CREATE_NO_WINDOW` |
 | badge count | Dock tile label | Unity launcher API count | each window's button's overlay icon (`ITaskbarList3::SetOverlayIcon`, again on `TaskbarButtonCreated` and `WM_DPICHANGED`): the text, a count past 99 as 99+, in white semibold Segoe UI on a red disc drawn with GDI, a small icon at the window's DPI; the whole text is its description |
 | skip taskbar | ignored | skip-taskbar hint | `ITaskbarList::DeleteTab` (the window style is untouched) |
 | FlashFrame | informational Dock bounce | urgency hint | `FlashWindowEx` until focused |
